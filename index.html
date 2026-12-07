@@ -472,6 +472,15 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
 
   #save, #email { width: 100%; font-size: 1.05rem; padding: 16px; }
   #email { margin-top: 10px; }
+  .editor { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 100; background: var(--bg); overflow: auto; display: flex; justify-content: center;
+    padding: calc(env(safe-area-inset-top, 0px) + 12px) 16px calc(env(safe-area-inset-bottom, 0px) + 16px); }
+  .editor[hidden] { display: none; }
+  .editor-inner { width: 100%; max-width: 560px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .editor h2 { font-size: 1.1rem; margin: 0; align-self: flex-start; }
+  .editor p { margin: 0; color: var(--muted); align-self: flex-start; font-size: 0.95rem; }
+  #edCanvas { touch-action: none; border-radius: 8px; background: #000; max-width: 100%; }
+  .ed-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
+  button.linkbtn { border: 0; background: none; text-decoration: underline; font-weight: 600; color: var(--text); padding: 8px; min-height: 0; }
   .where { margin-top: 10px; font-size: 0.85rem; color: var(--muted); text-align: center; }
   #msg { min-height: 1.4em; margin-top: 12px; color: var(--muted); text-align: center; }
 
@@ -515,7 +524,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
 <main>
   <h2 class="how">How it works</h2>
   <ol class="steps">
-    <li>Tap <b>Scan a page</b> and take a photo of the page. Lay it flat, in good light, and fill the screen with the page.</li>
+    <li>Tap <b>Scan a page</b> and take a photo of the page. Lay it flat, in good light, and fill the screen with the page. The app outlines the page edges; drag the dots if the outline is off, then tap <b>Crop page</b>.</li>
     <li>For a document with more than one page, tap <b>Scan another page</b> each time. Pages are added in order.</li>
     <li>Check the thumbnails. Use the arrows to change the order, or Delete to remove a page.</li>
     <li>When all pages are added, tap <b>Email PDF</b> to send it, or <b>Save PDF to this device</b> to keep a copy.</li>
@@ -532,6 +541,9 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
   <div id="hint"></div>
   <div id="pages" class="pages"></div>
 
+  <label class="opt"><input id="autocrop" type="checkbox" checked> Find the page edges and crop (recommended)</label>
+  <div class="optnote">After each photo you can check the outline and drag the corners before the page is added. Untick this to keep photos as they are.</div>
+
   <label class="opt"><input id="clean" type="checkbox"> Black and white clean up (optional)</label>
   <div class="optnote">Leave this unticked to keep full colour. If you want black and white, tick it before you scan; it applies to pages you add after ticking.</div>
 
@@ -546,6 +558,19 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
   Nothing is uploaded. Your scans stay on your device.<br>
   © 2026 Wolsey Hall. All rights reserved.
 </footer>
+
+<div id="editor" class="editor" hidden role="dialog" aria-modal="true" aria-label="Check the page edges">
+  <div class="editor-inner">
+    <h2 id="edTitle">Check the page edges</h2>
+    <p>Drag the four dots to the corners of the page, then tap Crop page.</p>
+    <canvas id="edCanvas"></canvas>
+    <div class="ed-actions">
+      <button id="edCrop" class="primary" type="button">Crop page</button>
+      <button id="edWhole" type="button">Use whole photo</button>
+    </div>
+    <button id="edSkip" class="linkbtn" type="button">Skip this photo</button>
+  </div>
+</div>
 
 <script>
 (function () {
@@ -586,7 +611,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
 
   // Draw to a canvas capped at 2000px on the long edge, optionally boost contrast
   function process(img, clean) {
-    var max = 2000, w = img.naturalWidth, h = img.naturalHeight;
+    var max = 2000, w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
     var s = Math.min(1, max / Math.max(w, h));
     w = Math.round(w * s); h = Math.round(h * s);
     var c = document.createElement("canvas");
@@ -617,6 +642,174 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
       ctx.putImageData(d, 0, 0);
     }
     return { data: c.toDataURL("image/jpeg", 0.85), w: w, h: h };
+  }
+
+  // ---------- page edge detection, crop and straighten (runs on the device, no libraries) ----------
+  function sizeOf(img) { return { w: img.naturalWidth || img.width, h: img.naturalHeight || img.height }; }
+
+  function largestRegion(mask, w, h) {
+    var n = w * h, seen = new Uint8Array(n), stack = new Int32Array(n), best = null;
+    for (var start = 0; start < n; start++) {
+      if (!mask[start] || seen[start]) continue;
+      var sp = 0, area = 0, minS = 1e9, maxS = -1e9, minD = 1e9, maxD = -1e9, tl, br, bl, tr;
+      stack[sp++] = start; seen[start] = 1;
+      while (sp) {
+        var p = stack[--sp], x = p % w, y = (p / w) | 0, s = x + y, d = x - y;
+        area++;
+        if (s < minS) { minS = s; tl = [x, y]; }
+        if (s > maxS) { maxS = s; br = [x, y]; }
+        if (d < minD) { minD = d; bl = [x, y]; }
+        if (d > maxD) { maxD = d; tr = [x, y]; }
+        if (x > 0 && mask[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; stack[sp++] = p - 1; }
+        if (x < w - 1 && mask[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; stack[sp++] = p + 1; }
+        if (y > 0 && mask[p - w] && !seen[p - w]) { seen[p - w] = 1; stack[sp++] = p - w; }
+        if (y < h - 1 && mask[p + w] && !seen[p + w]) { seen[p + w] = 1; stack[sp++] = p + w; }
+      }
+      if (!best || area > best.area) best = { area: area, tl: tl, tr: tr, br: br, bl: bl };
+    }
+    return best;
+  }
+
+  // corners [top left, top right, bottom right, bottom left] as fractions (0 to 1) of the photo
+  function detectQuad(img) {
+    var fallback = [[0.04, 0.04], [0.96, 0.04], [0.96, 0.96], [0.04, 0.96]];
+    try {
+      var sz = sizeOf(img), k = Math.min(1, 400 / Math.max(sz.w, sz.h));
+      var w = Math.max(8, Math.round(sz.w * k)), h = Math.max(8, Math.round(sz.h * k));
+      var c = document.createElement("canvas"); c.width = w; c.height = h;
+      var ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0, w, h);
+      var px = ctx.getImageData(0, 0, w, h).data, n = w * h, g = new Uint8Array(n), b = new Uint8Array(n), i, x, y;
+      for (i = 0; i < n; i++) g[i] = (px[i * 4] * 0.299 + px[i * 4 + 1] * 0.587 + px[i * 4 + 2] * 0.114) | 0;
+      b.set(g);
+      for (y = 1; y < h - 1; y++) for (x = 1; x < w - 1; x++) {
+        var sum = 0;
+        for (var dy = -1; dy <= 1; dy++) for (var dx = -1; dx <= 1; dx++) sum += g[(y + dy) * w + x + dx];
+        b[y * w + x] = (sum / 9) | 0;
+      }
+      var hist = new Float64Array(256), sumAll = 0;
+      for (i = 0; i < n; i++) hist[b[i]]++;
+      for (i = 0; i < 256; i++) sumAll += i * hist[i];
+      var wB = 0, sumB = 0, bestV = 0, thr = 127;
+      for (i = 0; i < 256; i++) {
+        wB += hist[i]; if (!wB) continue;
+        var wF = n - wB; if (!wF) break;
+        sumB += i * hist[i];
+        var mB = sumB / wB, mF = (sumAll - sumB) / wF, v = wB * wF * (mB - mF) * (mB - mF);
+        if (v > bestV) { bestV = v; thr = i; }
+      }
+      for (var t = 0; t < 2; t++) {
+        var mask = new Uint8Array(n);
+        for (i = 0; i < n; i++) mask[i] = (t === 0 ? b[i] > thr : b[i] <= thr) ? 1 : 0;
+        var r = largestRegion(mask, w, h);
+        if (!r || r.area < n * 0.12 || r.area > n * 0.97) continue;
+        var q = [r.tl, r.tr, r.br, r.bl], a2 = 0;
+        for (i = 0; i < 4; i++) { var p1 = q[i], p2 = q[(i + 1) % 4]; a2 += p1[0] * p2[1] - p2[0] * p1[1]; }
+        if (Math.abs(a2) / 2 < n * 0.10) continue;
+        return q.map(function (p) { return [(p[0] + 0.5) / w, (p[1] + 0.5) / h]; });
+      }
+    } catch (e) { /* use the default outline */ }
+    return fallback;
+  }
+
+  // lets the person check or drag the corners; resolves to corners in photo pixels, "whole", or null (skip)
+  function adjustCrop(img, index, total) {
+    return new Promise(function (resolve) {
+      var ed = $("editor"), cv = $("edCanvas"), ctx = cv.getContext("2d"), sz = sizeOf(img);
+      var maxW = Math.min(window.innerWidth - 32, 560), maxH = Math.max(160, window.innerHeight - 260);
+      var sc = Math.min(maxW / sz.w, maxH / sz.h), cw = Math.max(40, Math.round(sz.w * sc)), ch = Math.max(40, Math.round(sz.h * sc));
+      var dpr = window.devicePixelRatio || 1;
+      cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+      cv.style.width = cw + "px"; cv.style.height = ch + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      var q = detectQuad(img), drag = -1;
+      var color = (getComputedStyle(document.documentElement).getPropertyValue("--cta") || "").trim() || "#19628c";
+      $("edTitle").textContent = total > 1 ? "Check the page edges (" + index + " of " + total + ")" : "Check the page edges";
+
+      function draw() {
+        ctx.clearRect(0, 0, cw, ch);
+        ctx.drawImage(img, 0, 0, cw, ch);
+        ctx.beginPath();
+        q.forEach(function (p, i) { if (i) ctx.lineTo(p[0] * cw, p[1] * ch); else ctx.moveTo(p[0] * cw, p[1] * ch); });
+        ctx.closePath();
+        ctx.globalAlpha = 0.14; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1;
+        ctx.lineJoin = "round"; ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 5; ctx.stroke();
+        ctx.strokeStyle = color; ctx.lineWidth = 2.5; ctx.stroke();
+        q.forEach(function (p) {
+          ctx.beginPath(); ctx.arc(p[0] * cw, p[1] * ch, 13, 0, Math.PI * 2);
+          ctx.fillStyle = "#ffffff"; ctx.fill(); ctx.lineWidth = 4; ctx.strokeStyle = color; ctx.stroke();
+        });
+      }
+      function where(e) { var r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+      cv.onpointerdown = function (e) {
+        var m = where(e), bestD = 40, bi = -1;
+        q.forEach(function (p, i) { var d = Math.hypot(p[0] * cw - m[0], p[1] * ch - m[1]); if (d < bestD) { bestD = d; bi = i; } });
+        if (bi < 0) return;
+        drag = bi; try { cv.setPointerCapture(e.pointerId); } catch (x) {}
+        e.preventDefault();
+      };
+      cv.onpointermove = function (e) {
+        if (drag < 0) return;
+        var m = where(e);
+        q[drag] = [Math.min(1, Math.max(0, m[0] / cw)), Math.min(1, Math.max(0, m[1] / ch))];
+        draw(); e.preventDefault();
+      };
+      cv.onpointerup = cv.onpointercancel = function () { drag = -1; };
+      function finish(val) {
+        ed.hidden = true; document.body.style.overflow = "";
+        cv.onpointerdown = cv.onpointermove = cv.onpointerup = cv.onpointercancel = null;
+        $("edCrop").onclick = $("edWhole").onclick = $("edSkip").onclick = null;
+        resolve(val);
+      }
+      $("edCrop").onclick = function () { finish(q.map(function (p) { return [p[0] * sz.w, p[1] * sz.h]; })); };
+      $("edWhole").onclick = function () { finish("whole"); };
+      $("edSkip").onclick = function () { finish(null); };
+      ed.hidden = false; document.body.style.overflow = "hidden"; ed.scrollTop = 0;
+      draw();
+    });
+  }
+
+  // flattens the outlined page into an upright rectangle (perspective correction)
+  function warpPage(img, q) {
+    var sz = sizeOf(img), k = Math.min(1, 2400 / Math.max(sz.w, sz.h));
+    var sw = Math.max(1, Math.round(sz.w * k)), sh = Math.max(1, Math.round(sz.h * k));
+    var sc = document.createElement("canvas"); sc.width = sw; sc.height = sh;
+    var sctx = sc.getContext("2d"); sctx.drawImage(img, 0, 0, sw, sh);
+    var src = sctx.getImageData(0, 0, sw, sh).data;
+    var p = q.map(function (a) { return [a[0] * k, a[1] * k]; });
+    function dist(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+    var W = Math.max(dist(p[0], p[1]), dist(p[3], p[2])), H = Math.max(dist(p[0], p[3]), dist(p[1], p[2]));
+    var m = Math.min(1, 2000 / Math.max(W, H, 1));
+    W = Math.max(50, Math.round(W * m)); H = Math.max(50, Math.round(H * m));
+    var x0 = p[0][0], y0 = p[0][1], x1 = p[1][0], y1 = p[1][1], x2 = p[2][0], y2 = p[2][1], x3 = p[3][0], y3 = p[3][1];
+    var dx1 = x1 - x2, dx2 = x3 - x2, dx3 = x0 - x1 + x2 - x3, dy1 = y1 - y2, dy2 = y3 - y2, dy3 = y0 - y1 + y2 - y3;
+    var a, b, c, d, e, f, gg = 0, hh = 0;
+    if (Math.abs(dx3) < 1e-9 && Math.abs(dy3) < 1e-9) {
+      a = x1 - x0; b = x3 - x0; c = x0; d = y1 - y0; e = y3 - y0; f = y0;
+    } else {
+      var den0 = dx1 * dy2 - dy1 * dx2;
+      gg = (dx3 * dy2 - dy3 * dx2) / den0; hh = (dx1 * dy3 - dy1 * dx3) / den0;
+      a = x1 - x0 + gg * x1; b = x3 - x0 + hh * x3; c = x0; d = y1 - y0 + gg * y1; e = y3 - y0 + hh * y3; f = y0;
+    }
+    var out = document.createElement("canvas"); out.width = W; out.height = H;
+    var octx = out.getContext("2d"), od = octx.createImageData(W, H), o = od.data, oi = 0;
+    for (var v = 0; v < H; v++) {
+      var t = (v + 0.5) / H;
+      for (var u = 0; u < W; u++, oi += 4) {
+        var s = (u + 0.5) / W, den = gg * s + hh * t + 1;
+        var x = (a * s + b * t + c) / den - 0.5, y = (d * s + e * t + f) / den - 0.5;
+        if (x < 0) x = 0; else if (x > sw - 1) x = sw - 1;
+        if (y < 0) y = 0; else if (y > sh - 1) y = sh - 1;
+        var xi = x | 0, yi = y | 0, fx = x - xi, fy = y - yi;
+        var xj = xi + 1 < sw ? xi + 1 : xi, yj = yi + 1 < sh ? yi + 1 : yi;
+        var i00 = (yi * sw + xi) * 4, i10 = (yi * sw + xj) * 4, i01 = (yj * sw + xi) * 4, i11 = (yj * sw + xj) * 4;
+        for (var ch = 0; ch < 3; ch++) {
+          o[oi + ch] = (src[i00 + ch] * (1 - fx) * (1 - fy) + src[i10 + ch] * fx * (1 - fy) + src[i01 + ch] * (1 - fx) * fy + src[i11 + ch] * fx * fy + 0.5) | 0;
+        }
+        o[oi + 3] = 255;
+      }
+    }
+    octx.putImageData(od, 0, 0);
+    return out;
   }
 
   function render() {
@@ -665,8 +858,15 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     say("Processing\u2026");
     try {
       for (var k = 0; k < files.length; k++) {
-        var img = await loadImage(files[k]);
-        pages.push(process(img, $("clean").checked));
+        var img = await loadImage(files[k]), source = img;
+        if ($("autocrop").checked) {
+          var choice = await adjustCrop(img, k + 1, files.length);
+          if (choice === null) continue;
+          say("Processing\u2026");
+          await new Promise(function (r) { setTimeout(r, 30); });
+          if (choice !== "whole") source = warpPage(img, choice);
+        }
+        pages.push(process(source, $("clean").checked));
         await new Promise(function (r) { setTimeout(r, 0); });
       }
       say("");

@@ -1,9 +1,8 @@
 THIRD PARTY NOTICES
 
-This software includes jsPDF, version 4.2.1, which is used under the MIT licence
-reproduced below. jsPDF also bundles and depends on small supporting libraries,
-which are used under their own permissive licences. Their notices are retained
-in the source of index.html.
+This software includes jsPDF, version 4.2.1, used under the MIT licence
+reproduced below. jsPDF also bundles small supporting libraries under their own
+permissive licences; their notices are retained in the source of index.html.
 
 jsPDF
 https://github.com/parallax/jsPDF
